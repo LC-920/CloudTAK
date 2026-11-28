@@ -3,6 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import CP from 'node:child_process';
 import { DataPackage } from '@tak-ps/node-cot';
+import { ZipArchive } from '@archiver/archiver';
 import Flight from './flight.js';
 import { parsePreferences } from '../stateless/lib/certificate-package.js';
 
@@ -59,6 +60,42 @@ async function zip(user: string, opts: { password?: string } = {}): Promise<Buff
     return buffer;
 }
 
+/**
+ * A package as TAK Server's tooling builds it - files under certs/ with a MANIFEST
+ * whose zipEntry paths do not match the archive
+ */
+async function takServerZip(user: string): Promise<Buffer> {
+    const manifest = `<MissionPackageManifest version="2">
+  <Configuration>
+    <Parameter name="uid" value="${user}-uid"/>
+    <Parameter name="name" value="${user}"/>
+    <Parameter name="onReceiveDelete" value="true"/>
+  </Configuration>
+  <Contents>
+    <Content ignore="false" zipEntry="certs\\config.pref"/>
+    <Content ignore="false" zipEntry="certs\\${user}.localhost.p12"/>
+    <Content ignore="false" zipEntry="certs\\truststore-localhost.p12"/>
+  </Contents>
+</MissionPackageManifest>`;
+
+    const archive = new ZipArchive({});
+    const chunks: Buffer[] = [];
+    archive.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const done = new Promise((resolve, reject) => {
+        archive.on('end', resolve);
+        archive.on('error', reject);
+    });
+
+    archive.append(manifest, { name: 'MANIFEST/manifest.xml' });
+    archive.append(prefs(user, { password: PASSWORD }), { name: 'certs/config.pref' });
+    archive.append(p12(user, PASSWORD), { name: `certs/${user}.localhost.p12` });
+    archive.append(fs.readFileSync(`/tmp/cloudtak-test-${user}.cert`), { name: 'certs/truststore-localhost.p12' });
+    await archive.finalize();
+    await done;
+
+    return Buffer.concat(chunks);
+}
+
 async function login(file: Buffer, name: string, password?: string) {
     const body = new FormData();
     body.append('file', new Blob([new Uint8Array(file)]), name);
@@ -113,6 +150,17 @@ test('POST: api/login/certificate - Data Package without password requires one',
     const ok = await login(await zip('alpha'), 'alpha.zip', PASSWORD);
     assert.equal(ok.status, 200, JSON.stringify(ok.body));
     assert.equal(ok.body.email, 'alpha');
+});
+
+test('POST: api/login/certificate - TAK Server style package with mismatched MANIFEST', async () => {
+    flight.clientCert('charlie', '/CN=charlie');
+
+    const res = await login(await takServerZip('charlie'), 'charlie.zip');
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.email, 'charlie');
+
+    const configs = await flight.config!.models.ProfileConfig.from('charlie');
+    assert.equal(configs['tak::callsign'], 'VILKAS-1 & Co');
 });
 
 test('POST: api/login/certificate - bare .p12 (modern encryption)', async () => {

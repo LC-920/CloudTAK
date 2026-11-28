@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { readdir, readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { X509Certificate, createPrivateKey } from 'node:crypto';
 import Err from '@openaddresses/batch-error';
@@ -170,10 +171,16 @@ export async function parseCertificatePackage(upload: Buffer, password?: string)
         }
 
         try {
-            const files = Array.from(await pkg.files({ respectIgnore: false }));
+            // Read the extracted archive directly - packages built by TAK Server & third party
+            // tools often have a MANIFEST whose zipEntry paths do not match the archive
+            const raw = path.join(pkg.path, 'raw');
+            const files = (await readdir(raw, { recursive: true, withFileTypes: true }))
+                .filter((entry) => entry.isFile())
+                .map((entry) => path.relative(raw, path.join(entry.parentPath, entry.name)));
+            const read = (file: string) => readFile(path.join(raw, file));
 
             const prefFile = files.find((file) => path.extname(file).toLowerCase() === '.pref');
-            if (prefFile) prefs = parsePreferences((await pkg.getFileBuffer(prefFile)).toString('utf8'));
+            if (prefFile) prefs = parsePreferences((await read(prefFile)).toString('utf8'));
 
             const p12s = files.filter((file) => /\.(p12|pfx)$/i.test(file));
 
@@ -189,7 +196,7 @@ export async function parseCertificatePackage(upload: Buffer, password?: string)
 
             if (!certFile) throw new Err(400, null, 'Data Package does not contain a client certificate');
 
-            p12 = await pkg.getFileBuffer(certFile);
+            p12 = await read(certFile);
         } finally {
             await pkg.destroy();
         }

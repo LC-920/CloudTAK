@@ -196,6 +196,64 @@
                                         Sign in with Passkey
                                     </button>
                                 </template>
+                                <template v-if='!loading && !(brandStore.oidc.enabled && brandStore.oidc.enforced)'>
+                                    <div class='my-3 d-flex align-items-center'>
+                                        <hr class='flex-grow-1 m-0'>
+                                        <span class='mx-2 text-muted small'>or</span>
+                                        <hr class='flex-grow-1 m-0'>
+                                    </div>
+                                    <button
+                                        v-if='!certPackage.open'
+                                        type='button'
+                                        class='btn btn-secondary w-100 d-flex align-items-center justify-content-center gap-2'
+                                        @click='certPackage.open = true'
+                                    >
+                                        <IconCertificate
+                                            :size='20'
+                                            stroke='1.5'
+                                        />
+                                        Sign in with TAK Data Package
+                                    </button>
+                                    <div
+                                        v-else
+                                        class='border rounded p-3'
+                                    >
+                                        <label class='form-label'>
+                                            Data Package (.zip) or Certificate (.p12)
+                                        </label>
+                                        <input
+                                            type='file'
+                                            class='form-control mb-2'
+                                            accept='.zip,.p12,.pfx,application/zip,application/x-pkcs12'
+                                            @change='selectCertPackage'
+                                        >
+                                        <TablerInput
+                                            v-model='certPackage.password'
+                                            icon='lock'
+                                            type='password'
+                                            label='Certificate Password'
+                                            placeholder='Not needed if included in the package'
+                                            @keyup.enter='createCertificateLogin'
+                                        />
+                                        <div class='d-flex gap-2 mt-3'>
+                                            <button
+                                                type='button'
+                                                class='btn btn-primary flex-fill'
+                                                :disabled='!certPackage.file'
+                                                @click='createCertificateLogin'
+                                            >
+                                                Sign In
+                                            </button>
+                                            <button
+                                                type='button'
+                                                class='btn btn-secondary'
+                                                @click='closeCertPackage'
+                                            >
+                                                Cancel
+                                            </button>
+                                        </div>
+                                    </div>
+                                </template>
                                 <template v-if='certRenewal.required && !loading'>
                                     <TablerInlineAlert
                                         class='mt-3 mb-2'
@@ -362,7 +420,7 @@
 import type { Login_Create, ConfigLogin } from '../types.ts'
 import { ref, computed, onMounted, onUnmounted, reactive, watch } from 'vue';
 import { version } from '../../package.json';
-import { IconSettings, IconTrash, IconLock, IconFingerprint, IconUser } from '@tabler/icons-vue';
+import { IconSettings, IconTrash, IconLock, IconFingerprint, IconUser, IconCertificate } from '@tabler/icons-vue';
 import { Preferences } from '@capacitor/preferences';
 import { startAuthentication, WebAuthnAbortService } from '@simplewebauthn/browser';
 import type { PublicKeyCredentialRequestOptionsJSON, AuthenticationResponseJSON } from '@simplewebauthn/browser';
@@ -371,7 +429,7 @@ import type { FullConfig } from '../base/config.ts';
 import { isBundledPlatform, supportsServiceWorker } from '../utils/capacitor.ts';
 import { getCurrentEntryBuildId } from '../utils/service-worker.ts';
 import { useRouter, useRoute } from 'vue-router'
-import { server } from '../std.ts';
+import { server, stdurl } from '../std.ts';
 import { useAppStore } from '../stores/app.ts';
 import {
     TablerBadge,
@@ -628,6 +686,63 @@ async function createLogin() {
         const login = res.data;
 
         await applySession({ token: login.token, refresh: login.refresh, email: login.email, session: login.session });
+
+        navigateAfterLogin();
+    } catch (err) {
+        loading.value = false;
+        throw err;
+    }
+}
+
+const certPackage = reactive<{
+    open: boolean;
+    file: File | null;
+    password: string;
+}>({
+    open: false,
+    file: null,
+    password: '',
+});
+
+function selectCertPackage(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    certPackage.file = input.files && input.files.length ? input.files[0] : null;
+}
+
+function closeCertPackage(): void {
+    certPackage.open = false;
+    certPackage.file = null;
+    certPackage.password = '';
+}
+
+// Login with the TAK Data Package (or .p12) an ATAK/iTAK/WinTAK user was issued
+async function createCertificateLogin() {
+    if (!certPackage.file) return;
+
+    loading.value = true;
+
+    try {
+        const body = new FormData();
+        body.append('file', certPackage.file, certPackage.file.name);
+        if (certPackage.password) body.append('password', certPackage.password);
+
+        const res = await fetch(stdurl('/api/login/certificate'), {
+            method: 'POST',
+            body,
+        });
+
+        const login = await res.json() as {
+            token: string;
+            refresh: string;
+            email: string;
+            session: string;
+            message?: string;
+        };
+
+        if (!res.ok) throw new Error(login.message || `Status Code: ${res.status}`);
+
+        await applySession({ token: login.token, refresh: login.refresh, email: login.email, session: login.session });
+        closeCertPackage();
 
         navigateAfterLogin();
     } catch (err) {

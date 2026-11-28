@@ -1019,6 +1019,11 @@
         "query": false,
         "res": true
     },
+    "POST /login/certificate": {
+        "body": true,
+        "query": false,
+        "res": true
+    },
     "POST /login/refresh": {
         "body": true,
         "query": false,
